@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JS Only Dodge</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#111; color:#eee; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    .wrap { height: 100%; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:12px; }
+    canvas { background:#000; border:1px solid #333; border-radius:10px; }
+    .hint { opacity:.85; font-size:14px; text-align:center; line-height:1.4; }
+    .hint kbd { background:#222; border:1px solid #444; border-bottom-width:2px; padding:2px 6px; border-radius:6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="c" width="720" height="480"></canvas>
+    <div class="hint">
+      이동: <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> / 대시: <kbd>Shift</kbd> / 재시작: <kbd>R</kbd><br>
+      목표: 빨간 공을 피하면서 오래 버티기
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d'); // Canvas 2D 컨텍스트 [web:9]
+
+  const W = canvas.width, H = canvas.height;
+
+  const keys = new Set();
+  window.addEventListener('keydown', (e) => {
+    keys.add(e.key);
+    if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
+  }, { passive:false });
+  window.addEventListener('keyup', (e) => keys.delete(e.key));
+
+  function rand(min, max) { return Math.random() * (max - min) + min; }
+
+  const state = {
+    running: true,
+    time: 0,
+    score: 0,
+    best: 0,
+    lastTs: 0,
+    spawnTimer: 0,
+    spawnEvery: 0.55, // seconds (점점 어려워짐)
+  };
+
+  const player = {
+    x: W * 0.5, y: H * 0.78,
+    r: 14,
+    speed: 260,   // px/s
+    dashSpeed: 420
+  };
+
+  let balls = [];
+
+  function reset() {
+    state.running = true;
+    state.time = 0;
+    state.score = 0;
+    state.lastTs = 0;
+    state.spawnTimer = 0;
+    state.spawnEvery = 0.55;
+    player.x = W * 0.5;
+    player.y = H * 0.78;
+    balls = [];
+  }
+
+  function circleHit(ax, ay, ar, bx, by, br) {
+    const dx = ax - bx, dy = ay - by;
+    return (dx*dx + dy*dy) <= (ar + br) * (ar + br);
+  }
+
+  function update(dt) {
+    if (!state.running) {
+      if (keys.has('r') || keys.has('R')) reset();
+      return;
+    }
+
+    // 난이도: 시간 지날수록 스폰 간격 감소
+    state.time += dt;
+    state.spawnEvery = Math.max(0.18, 0.55 - state.time * 0.012);
+
+    // 입력
+    let vx = 0, vy = 0;
+    if (keys.has('ArrowLeft')) vx -= 1;
+    if (keys.has('ArrowRight')) vx += 1;
+    if (keys.has('ArrowUp')) vy -= 1;
+    if (keys.has('ArrowDown')) vy += 1;
+
+    const mag = Math.hypot(vx, vy) || 1;
+    vx /= mag; vy /= mag;
+
+    const speed = (keys.has('Shift')) ? player.dashSpeed : player.speed;
+    player.x += vx * speed * dt;
+    player.y += vy * speed * dt;
+
+    // 벽 충돌
+    player.x = Math.max(player.r, Math.min(W - player.r, player.x));
+    player.y = Math.max(player.r, Math.min(H - player.r, player.y));
+
+    // 스폰
+    state.spawnTimer += dt;
+    while (state.spawnTimer >= state.spawnEvery) {
+      state.spawnTimer -= state.spawnEvery;
+      const r = rand(8, 18);
+      const x = rand(r, W - r);
+      const y = -r - 2;
+      const vyBall = rand(140, 240) + state.time * 8;
+      const vxBall = rand(-55, 55);
+      balls.push({ x, y, r, vx: vxBall, vy: vyBall });
+    }
+
+    // 공 업데이트
+    for (const b of balls) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      // 옆 벽 반사(살짝)
+      if (b.x < b.r) { b.x = b.r; b.vx *= -0.9; }
+      if (b.x > W - b.r) { b.x = W - b.r; b.vx *= -0.9; }
+    }
+
+    // 화면 밖 제거
+    balls = balls.filter(b => b.y < H + b.r + 10);
+
+    // 충돌 체크
+    for (const b of balls) {
+      if (circleHit(player.x, player.y, player.r, b.x, b.y, b.r)) {
+        state.running = false;
+        state.best = Math.max(state.best, state.score);
+        break;
+      }
+    }
+
+    // 점수: 생존 시간 기반
+    state.score = Math.floor(state.time * 10);
+  }
+
+  function draw() {
+    // 배경
+    ctx.clearRect(0, 0, W, H);
+
+    // 그리드(시각적 도움)
+    ctx.globalAlpha = 0.18;
+    ctx.strokeStyle = "#2a2a2a";
+    ctx.lineWidth = 1;
+    for (let x = 0.5; x < W; x += 40) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    for (let y = 0.5; y < H; y += 40) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // 공
+    for (const b of balls) {
+      ctx.beginPath();
+      ctx.fillStyle = "#ff3b3b";
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 플레이어
+    ctx.beginPath();
+    ctx.fillStyle = "#3aa0ff";
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // UI
+    ctx.fillStyle = "#eaeaea";
+    ctx.font = "16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.fillText(`Score: ${state.score}`, 14, 24);
+    ctx.fillText(`Best: ${state.best}`, 14, 46);
+    ctx.fillText(`Balls: ${balls.length}`, 14, 68);
+
+    if (!state.running) {
+      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.fillText("Game Over", W/2 - 78, H/2 - 18);
+
+      ctx.font = "16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.fillText("R 키로 재시작", W/2 - 50, H/2 + 16);
+    }
+  }
+
+  function loop(ts) {
+    if (!state.lastTs) state.lastTs = ts;
+    const dt = Math.min(0.033, (ts - state.lastTs) / 1000); // 탭 전환 등으로 dt 폭주 방지
+    state.lastTs = ts;
+
+    update(dt);
+    draw();
+
+    window.requestAnimationFrame(loop); // 브라우저 프레임 루프 [web:7]
+  }
+
+  window.requestAnimationFrame(loop); // 시작 [web:7]
+})();
+</script>
+</body>
+</html>
